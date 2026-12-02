@@ -37,7 +37,9 @@ return util.freeze({
 
   font_sizes = {
     title = 34,
+    medieval = 48,
     body = 20,
     small = 14,
+    tiny = 11,
   },
 })

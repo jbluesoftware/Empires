@@ -1,6 +1,7 @@
 local Scene = require("core.scene")
 local Button = require("ui.widgets.button")
 local fonts = require("ui.fonts")
+local player_colors = require("ui.player_colors")
 local theme = require("ui.theme")
 local identity = require("net.identity")
 local Round = require("game.round")
@@ -9,9 +10,14 @@ local Textbox = require("ui.widgets.textbox")
 local utf8 = require("utf8")
 
 local TITLE_Y = 72
-local LIST_TOP_OFFSET = 212
-local ROW_HEIGHT = 26
-local WORD_ROW_HEIGHT = 48
+local LIST_TOP_OFFSET = 198
+local PLAYER_CARD_MINIMUM_WIDTH = 104
+local PLAYER_CARD_HEIGHT = 52
+local PLAYER_GRID_GAP = 8
+local LIST_PANEL_PADDING = 10
+local PLAYER_PANEL_HEIGHT = 142
+local WORD_CARD_HEIGHT = 54
+local WORD_GRID_GAP = 8
 local BUTTON_HEIGHT = 56
 local BUTTON_GAP = 12
 local TEXTBOX_HEIGHT = 52
@@ -31,6 +37,32 @@ local function create_player_id(random_source)
   return table.concat(parts)
 end
 
+local function compute_player_grid_layout(player_count, available_width)
+  local column_count = math.max(
+    1,
+    math.min(
+      player_count,
+      math.floor(
+        (available_width + PLAYER_GRID_GAP) / (PLAYER_CARD_MINIMUM_WIDTH + PLAYER_GRID_GAP)
+      )
+    )
+  )
+  local cell_width = (available_width - (column_count - 1) * PLAYER_GRID_GAP) / column_count
+  return column_count, cell_width, math.ceil(player_count / column_count)
+end
+
+local function compute_visible_row_count(panel_height, row_height, row_gap)
+  return math.max(1, math.floor((panel_height + row_gap) / (row_height + row_gap)))
+end
+
+local function draw_panel(x, y, width, height)
+  love.graphics.setColor(theme.colors.surface)
+  love.graphics.rectangle("fill", x, y, width, height, theme.corner_radius, theme.corner_radius)
+  love.graphics.setColor(theme.colors.outline)
+  love.graphics.setLineWidth(1)
+  love.graphics.rectangle("line", x, y, width, height, theme.corner_radius, theme.corner_radius)
+end
+
 function PlayScene:enter(context)
   self.context = context
   self.round = nil
@@ -38,8 +70,9 @@ function PlayScene:enter(context)
   self.host_player_id = nil
   self.message = ""
   self.highlight_seconds = 0
-  self.roster_scroll = 0
-  self.roster_drag_y = nil
+  self.player_scroll = 0
+  self.word_scroll = 0
+  self.drag_target = nil
   self.force_confirmation = 0
   self.reveal_confirmation = false
   self.control_signature = nil
@@ -57,13 +90,24 @@ function PlayScene:enter(context)
   self.footer_button_y = safe_bottom - theme.spacing.medium - BUTTON_HEIGHT
   self.player_name_box = Textbox.new({
     x = virtual_width / 2,
-    y = 310,
+    y = 250,
     width = math.min(self.content_width, 340),
     height = TEXTBOX_HEIGHT,
     alignment = "CENTRE",
   }, {
     placeholder_text = "Your name",
     maximum_character_count = 24,
+    initial_text = context.settings.get("player_name"),
+  })
+  self.theme_box = Textbox.new({
+    x = virtual_width / 2,
+    y = 340,
+    width = math.min(self.content_width, 340),
+    height = TEXTBOX_HEIGHT,
+    alignment = "CENTRE",
+  }, {
+    placeholder_text = "Theme (optional)",
+    maximum_character_count = 40,
   })
 
   self:refresh_controls()
@@ -72,6 +116,9 @@ end
 function PlayScene:leave()
   if self.player_name_box then
     self.player_name_box:blur()
+  end
+  if self.theme_box then
+    self.theme_box:blur()
   end
   if self.word_box then
     self.word_box:blur()
@@ -95,14 +142,19 @@ function PlayScene:create_game()
     self.message = "Could not load the player web page: " .. tostring(read_error)
     return
   end
+  local font_data, font_error = love.filesystem.read("assets/fonts/MedievalSharp.ttf")
+  if not font_data then
+    self.message = "Could not load the Empires title font: " .. tostring(font_error)
+    return
+  end
 
   local random_source = identity.create_random_source()
   local create_id = function()
     return create_player_id(random_source)
   end
   self.host_player_id = create_id()
-  self.round = Round.new(host_name, self.host_player_id, create_id)
-  self.server = Server.new(self.round, html)
+  self.round = Round.new(host_name, self.host_player_id, create_id, self.theme_box:get_text())
+  self.server = Server.new(self.round, html, font_data)
   local did_start, start_error = self.server:start()
   if not did_start then
     self.server:close()
@@ -114,7 +166,10 @@ function PlayScene:create_game()
   end
 
   self.player_name_box:blur()
-  self.message = ""
+  self.theme_box:blur()
+  self.context.settings.set("player_name", host_name)
+  self.message = self.context.settings.save() and ""
+    or "The game started, but the host name could not be saved."
   self:refresh_controls()
 end
 
@@ -142,6 +197,8 @@ function PlayScene:activate_button(label)
     succeeded, action_error = self.round:begin_collecting()
   elseif label == "Start guessing" then
     succeeded, action_error = self.round:start_guessing()
+  elseif label == "Submit word" then
+    self:submit_host_word()
   elseif label == "Forgot word?" then
     self.highlight_seconds = MAXIMUM_HIGHLIGHT_SECONDS
   elseif label == "Reveal my word" then
@@ -167,8 +224,9 @@ function PlayScene:activate_button(label)
   elseif label == "Cancel force end" then
     self.force_confirmation = 0
     self.message = ""
-  elseif label == "Play again?" then
-    succeeded, action_error = self.round:play_again()
+  elseif label == "Return to main menu" then
+    self.context.scenes.switch("menu")
+    return
   end
 
   if succeeded == false then
@@ -197,7 +255,7 @@ function PlayScene:refresh_controls()
       self:add_button(
         "Create game",
         (self.virtual_width - button_width) / 2,
-        390,
+        420,
         button_width,
         function()
           self:activate_button("Create game")
@@ -211,7 +269,8 @@ function PlayScene:refresh_controls()
   local phase = snapshot.phase
   if self.displayed_phase ~= phase then
     self.displayed_phase = phase
-    self.roster_scroll = 0
+    self.player_scroll = 0
+    self.word_scroll = 0
   end
   if
     phase ~= Round.PHASE.GUESSING and (self.force_confirmation > 0 or self.reveal_confirmation)
@@ -296,7 +355,7 @@ function PlayScene:refresh_controls()
       add("Force End", left, button_y, self.content_width)
     end
   elseif phase == Round.PHASE.ENDED then
-    add("Play again?", left, button_y, self.content_width)
+    add("Return to main menu", left, button_y, self.content_width)
   end
 end
 
@@ -317,6 +376,9 @@ function PlayScene:update(delta_time_seconds)
   if self.player_name_box then
     self.player_name_box:update(delta_time_seconds)
   end
+  if self.theme_box then
+    self.theme_box:update(delta_time_seconds)
+  end
   if self.word_box then
     self.word_box:update(delta_time_seconds)
   end
@@ -329,22 +391,26 @@ end
 
 function PlayScene:draw_landing()
   love.graphics.setColor(theme.colors.text)
-  love.graphics.setFont(fonts.get("title"))
-  love.graphics.printf("Create a game", 0, TITLE_Y + 90, self.virtual_width, "center")
-  love.graphics.setColor(theme.colors.text_dim)
-  love.graphics.setFont(fonts.get("body"))
-  love.graphics.printf(
-    "Enter your name to host a word-guessing game.",
-    self.content_left,
-    TITLE_Y + 148,
-    self.content_width,
-    "center"
-  )
+  love.graphics.setFont(fonts.get("medieval"))
+  love.graphics.printf("Empires", 0, TITLE_Y, self.virtual_width, "center")
   self.player_name_box:draw()
+  local host_name = trim(self.player_name_box:get_text())
+  if host_name ~= "" then
+    love.graphics.setColor(player_colors.get(host_name))
+    love.graphics.setFont(fonts.get("small"))
+    love.graphics.printf(
+      host_name,
+      0,
+      self.player_name_box.bounds.y + TEXTBOX_HEIGHT / 2 + 5,
+      self.virtual_width,
+      "center"
+    )
+  end
+  self.theme_box:draw()
   for _, button in ipairs(self.buttons) do
     button:draw()
   end
-  self:draw_message(470)
+  self:draw_message(510)
 end
 
 function PlayScene:draw_message(y)
@@ -356,103 +422,242 @@ function PlayScene:draw_message(y)
   love.graphics.printf(self.message, self.content_left, y, self.content_width, "center")
 end
 
-function PlayScene:draw_player_rows(snapshot, list_top, list_bottom)
-  local row_count = #snapshot.players
-  local visible_count = math.max(1, math.floor((list_bottom - list_top) / ROW_HEIGHT))
-  local maximum_scroll = math.max(0, row_count - visible_count)
-  self.roster_scroll = math.max(0, math.min(self.roster_scroll, maximum_scroll))
-  local first_row = math.floor(self.roster_scroll) + 1
-  local font = fonts.get("small")
-  love.graphics.setFont(font)
-  for index = first_row, math.min(row_count, first_row + visible_count - 1) do
-    local player = snapshot.players[index]
-    local y = list_top + (index - self.roster_scroll - 1) * ROW_HEIGHT
-    local line = player.name
-    if snapshot.phase == Round.PHASE.COLLECTING then
-      line = line .. (player.submitted and " - Word submitted" or " - Waiting for word")
+function PlayScene:draw_player_grid(snapshot, panel_top, panel_bottom)
+  draw_panel(self.content_left, panel_top, self.content_width, panel_bottom - panel_top)
+
+  local inner_left = self.content_left + LIST_PANEL_PADDING
+  local inner_top = panel_top + LIST_PANEL_PADDING
+  local inner_width = self.content_width - LIST_PANEL_PADDING * 2
+  local inner_height = panel_bottom - panel_top - LIST_PANEL_PADDING * 2
+  local column_count, cell_width, row_count =
+    compute_player_grid_layout(#snapshot.players, inner_width)
+  local row_step = PLAYER_CARD_HEIGHT + PLAYER_GRID_GAP
+  local visible_rows = compute_visible_row_count(inner_height, PLAYER_CARD_HEIGHT, PLAYER_GRID_GAP)
+  local maximum_scroll = math.max(0, row_count - visible_rows)
+  self.player_scroll = math.max(0, math.min(self.player_scroll, maximum_scroll))
+  local first_row = math.floor(self.player_scroll) + 1
+
+  for row = first_row, math.min(row_count, first_row + visible_rows - 1) do
+    local first_player = (row - 1) * column_count + 1
+    local players_in_row = math.min(column_count, #snapshot.players - first_player + 1)
+    local row_width = players_in_row * cell_width + (players_in_row - 1) * PLAYER_GRID_GAP
+    local row_left = inner_left + (inner_width - row_width) / 2
+    local y = inner_top + (row - self.player_scroll - 1) * row_step
+
+    for column = 1, players_in_row do
+      local player = snapshot.players[first_player + column - 1]
+      local x = row_left + (column - 1) * (cell_width + PLAYER_GRID_GAP)
+      love.graphics.setColor(theme.colors.background)
+      love.graphics.rectangle(
+        "fill",
+        x,
+        y,
+        cell_width,
+        PLAYER_CARD_HEIGHT,
+        theme.corner_radius / 2,
+        theme.corner_radius / 2
+      )
+      love.graphics.setColor(theme.colors.outline)
+      love.graphics.rectangle(
+        "line",
+        x,
+        y,
+        cell_width,
+        PLAYER_CARD_HEIGHT,
+        theme.corner_radius / 2,
+        theme.corner_radius / 2
+      )
+
+      local name_font = fonts.get("small")
+      local name_width = cell_width - 12
+      local _, name_lines = name_font:getWrap(player.name, name_width)
+      local has_status = snapshot.phase == Round.PHASE.COLLECTING or player.revealed
+      local name_y = has_status and y + 3
+        or y + (PLAYER_CARD_HEIGHT - #name_lines * name_font:getHeight()) / 2
+      love.graphics.setFont(name_font)
+      if player.revealed then
+        love.graphics.setColor(theme.colors.text_dim)
+      else
+        love.graphics.setColor(player_colors.get(player.name))
+      end
+      love.graphics.printf(player.name, x + 6, name_y, name_width, "center")
+
+      if player.revealed then
+        love.graphics.setColor(theme.colors.text_dim)
+        for line_index = 1, #name_lines do
+          local line_y = name_y + (line_index - 0.5) * name_font:getHeight()
+          love.graphics.line(x + 6, line_y, x + cell_width - 6, line_y)
+        end
+      end
+
+      local status_text
+      if snapshot.phase == Round.PHASE.COLLECTING then
+        status_text = player.submitted and "Submitted" or "Waiting"
+      elseif player.revealed then
+        status_text = "Revealed"
+      end
+      if status_text then
+        love.graphics.setFont(fonts.get("tiny"))
+        local status_color = theme.colors.text_dim
+        if snapshot.phase == Round.PHASE.COLLECTING and player.submitted then
+          status_color = theme.colors.success
+        end
+        love.graphics.setColor(status_color)
+        love.graphics.printf(
+          status_text,
+          x + 4,
+          y + PLAYER_CARD_HEIGHT - fonts.get("tiny"):getHeight() - 3,
+          cell_width - 8,
+          "center"
+        )
+      end
     end
-    love.graphics.setColor(player.submitted and theme.colors.success or theme.colors.text)
-    love.graphics.printf(line, self.content_left, y, self.content_width, "left")
   end
 end
 
-function PlayScene:draw_word_rows(snapshot, list_top, list_bottom)
-  local row_count = #snapshot.words
-  local visible_count = math.max(1, math.floor((list_bottom - list_top) / WORD_ROW_HEIGHT))
-  local maximum_scroll = math.max(0, row_count - visible_count)
-  self.roster_scroll = math.max(0, math.min(self.roster_scroll, maximum_scroll))
-  local first_row = math.floor(self.roster_scroll) + 1
-  for index = first_row, math.min(row_count, first_row + visible_count - 1) do
-    local item = snapshot.words[index]
-    local y = list_top + (index - self.roster_scroll - 1) * WORD_ROW_HEIGHT
+function PlayScene:draw_word_grid(snapshot, panel_top, panel_bottom)
+  draw_panel(self.content_left, panel_top, self.content_width, panel_bottom - panel_top)
+
+  local inner_left = self.content_left + LIST_PANEL_PADDING
+  local inner_top = panel_top + LIST_PANEL_PADDING
+  local inner_width = self.content_width - LIST_PANEL_PADDING * 2
+  local inner_height = panel_bottom - panel_top - LIST_PANEL_PADDING * 2
+  local row_step = WORD_CARD_HEIGHT + WORD_GRID_GAP
+  local visible_rows = compute_visible_row_count(inner_height, WORD_CARD_HEIGHT, WORD_GRID_GAP)
+  local maximum_scroll = math.max(0, #snapshot.words - visible_rows)
+  self.word_scroll = math.max(0, math.min(self.word_scroll, maximum_scroll))
+  local first_row = math.floor(self.word_scroll) + 1
+
+  for row = first_row, math.min(#snapshot.words, first_row + visible_rows - 1) do
+    local item = snapshot.words[row]
+    local x = inner_left
+    local y = inner_top + (row - self.word_scroll - 1) * row_step
+    love.graphics.setColor(theme.colors.background)
+    love.graphics.rectangle(
+      "fill",
+      x,
+      y,
+      inner_width,
+      WORD_CARD_HEIGHT,
+      theme.corner_radius / 2,
+      theme.corner_radius / 2
+    )
+    love.graphics.setColor(theme.colors.outline)
+    love.graphics.rectangle(
+      "line",
+      x,
+      y,
+      inner_width,
+      WORD_CARD_HEIGHT,
+      theme.corner_radius / 2,
+      theme.corner_radius / 2
+    )
+
     local word_font = fonts.get("body")
-    if word_font:getWidth(item.word) > self.content_width then
+    if word_font:getWidth(item.word) > inner_width - 16 then
       word_font = fonts.get("small")
     end
+    if word_font:getWidth(item.word) > inner_width - 16 then
+      word_font = fonts.get("tiny")
+    end
+    local is_highlighted = item.is_own and not item.revealed and self.highlight_seconds > 0
     love.graphics.setFont(word_font)
-    local color = item.revealed and theme.colors.text_dim or theme.colors.text
     love.graphics.setColor(
-      item.is_own and not item.revealed and self.highlight_seconds > 0 and theme.colors.success
-        or color
+      is_highlighted and theme.colors.success
+        or item.revealed and theme.colors.text_dim
+        or theme.colors.text
     )
-    love.graphics.print(item.word, self.content_left, y)
+    local word_x = x + (inner_width - word_font:getWidth(item.word)) / 2
+    local word_y = item.revealed and y + 2 or y + (WORD_CARD_HEIGHT - word_font:getHeight()) / 2
+    love.graphics.print(item.word, word_x, word_y)
+
     if item.revealed then
       love.graphics.setColor(theme.colors.text_dim)
-      love.graphics.setLineWidth(1)
       love.graphics.line(
-        self.content_left,
-        y + word_font:getHeight() / 2,
-        self.content_left + word_font:getWidth(item.word),
-        y + word_font:getHeight() / 2
+        word_x,
+        word_y + word_font:getHeight() / 2,
+        word_x + word_font:getWidth(item.word),
+        word_y + word_font:getHeight() / 2
       )
-      love.graphics.setFont(fonts.get("small"))
-      love.graphics.print(item.name, self.content_left, y + 25)
+      love.graphics.setFont(fonts.get("tiny"))
+      love.graphics.setColor(player_colors.get(item.name))
+      love.graphics.printf(item.name, x + 8, y + 31, inner_width - 16, "center")
     end
   end
 end
 
 function PlayScene:draw_game()
   local snapshot = self.round:get_snapshot(self.host_player_id)
+  self.current_snapshot = snapshot
   self:refresh_controls()
-  local list_top = self.safe_top + LIST_TOP_OFFSET
   local list_bottom = self:get_list_bottom()
+  local is_showing_words = snapshot.phase == Round.PHASE.GUESSING
+    or snapshot.phase == Round.PHASE.ENDED
 
   love.graphics.setColor(theme.colors.text)
-  love.graphics.setFont(fonts.get("title"))
-  love.graphics.print("Empires", self.content_left, self.safe_top + 8)
+  love.graphics.setFont(fonts.get("medieval"))
+  love.graphics.printf("Empires", 0, self.safe_top, self.virtual_width, "center")
 
   love.graphics.setColor(theme.colors.primary)
   love.graphics.setFont(fonts.get("small"))
   love.graphics.printf(
     "Join at " .. self.server:get_address(),
-    self.content_left,
-    self.safe_top + 54,
-    self.content_width,
-    "left"
+    0,
+    self.safe_top + 66,
+    self.virtual_width,
+    "center"
   )
 
+  local info_font = fonts.get("small")
   love.graphics.setColor(theme.colors.text_dim)
-  love.graphics.setFont(fonts.get("small"))
+  love.graphics.setFont(info_font)
   local phase_label = snapshot.phase:gsub("^%l", string.upper)
   love.graphics.printf(
     phase_label .. " - " .. #snapshot.players .. " players",
-    self.content_left,
-    self.safe_top + 82,
-    self.content_width,
-    "left"
+    0,
+    self.safe_top + 92,
+    self.virtual_width,
+    "center"
   )
-  self:draw_message(self.safe_top + 106)
+  local theme_label = snapshot.theme and ("Theme: " .. snapshot.theme) or "Theme: none"
+  local theme_y = self.safe_top + 116
+  local _, theme_lines = info_font:getWrap(theme_label, self.content_width)
+  love.graphics.printf(theme_label, self.content_left, theme_y, self.content_width, "center")
+  local message_y =
+    math.max(self.safe_top + 140, theme_y + #theme_lines * info_font:getHeight() + 6)
+  self:draw_message(message_y)
+
+  local players_heading_y = self.safe_top + 164
+  if self.message ~= "" then
+    local _, message_lines = info_font:getWrap(self.message, self.content_width)
+    players_heading_y =
+      math.max(players_heading_y, message_y + #message_lines * info_font:getHeight() + 8)
+  end
+  local body_font = fonts.get("body")
+  local player_panel_top =
+    math.max(self.safe_top + LIST_TOP_OFFSET, players_heading_y + body_font:getHeight() + 8)
+  local player_panel_bottom = is_showing_words and player_panel_top + PLAYER_PANEL_HEIGHT
+    or list_bottom
 
   love.graphics.setColor(theme.colors.text)
-  love.graphics.setFont(fonts.get("body"))
-  local is_showing_words = snapshot.phase == Round.PHASE.GUESSING
-    or snapshot.phase == Round.PHASE.ENDED
-  local list_label = is_showing_words and "Words" or "Players"
-  love.graphics.print(list_label, self.content_left, self.safe_top + 150)
-  if snapshot.phase == Round.PHASE.GUESSING or snapshot.phase == Round.PHASE.ENDED then
-    self:draw_word_rows(snapshot, list_top, list_bottom)
+  love.graphics.setFont(body_font)
+  love.graphics.printf("Players", 0, players_heading_y, self.virtual_width, "center")
+  self.player_panel_top = player_panel_top
+  self.player_panel_bottom = player_panel_bottom
+  self:draw_player_grid(snapshot, player_panel_top, player_panel_bottom)
+
+  if is_showing_words then
+    local words_heading_y = player_panel_bottom + 10
+    local words_panel_top = words_heading_y + fonts.get("body"):getHeight() + 6
+    self.word_panel_top = words_panel_top
+    self.word_panel_bottom = list_bottom
+    love.graphics.setColor(theme.colors.text)
+    love.graphics.setFont(fonts.get("body"))
+    love.graphics.printf("Words", 0, words_heading_y, self.virtual_width, "center")
+    self:draw_word_grid(snapshot, words_panel_top, list_bottom)
   else
-    self:draw_player_rows(snapshot, list_top, list_bottom)
+    self.word_panel_top = nil
+    self.word_panel_bottom = nil
   end
 
   if
@@ -488,44 +693,68 @@ function PlayScene:draw()
 end
 
 function PlayScene:pointerpressed(virtual_x, virtual_y)
+  self.drag_target = nil
   if self.round then
     if self.word_box then
       self.word_box:pointerpressed(virtual_x, virtual_y)
     end
-    if virtual_y >= self.safe_top + LIST_TOP_OFFSET and virtual_y <= self:get_list_bottom() then
-      self.roster_drag_y = virtual_y
+    local is_in_content = virtual_x >= self.content_left
+      and virtual_x <= self.content_left + self.content_width
+    if
+      is_in_content
+      and self.player_panel_top
+      and virtual_y >= self.player_panel_top
+      and virtual_y <= self.player_panel_bottom
+    then
+      self.drag_target = "players"
+    elseif
+      is_in_content
+      and self.word_panel_top
+      and virtual_y >= self.word_panel_top
+      and virtual_y <= self.word_panel_bottom
+    then
+      self.drag_target = "words"
     end
   else
     self.player_name_box:pointerpressed(virtual_x, virtual_y)
+    self.theme_box:pointerpressed(virtual_x, virtual_y)
   end
   for _, button in ipairs(self.buttons) do
     button:pointerpressed(virtual_x, virtual_y)
   end
 end
 
-function PlayScene:pointermoved(_, virtual_y, _, virtual_delta_y)
-  if self.roster_drag_y then
-    local row_count = self.round and #self.round.players or 0
-    local list_height = math.max(0, self:get_list_bottom() - (self.safe_top + LIST_TOP_OFFSET))
-    local is_showing_words = self.displayed_phase == Round.PHASE.GUESSING
-      or self.displayed_phase == Round.PHASE.ENDED
-    local row_height = is_showing_words and WORD_ROW_HEIGHT or ROW_HEIGHT
-    local maximum_scroll = math.max(0, row_count - math.floor(list_height / row_height))
-    self.roster_scroll =
-      math.max(0, math.min(maximum_scroll, self.roster_scroll - virtual_delta_y / row_height))
-    self.roster_drag_y = virtual_y
+function PlayScene:pointermoved(virtual_x, virtual_y, virtual_delta_x, virtual_delta_y)
+  local snapshot = self.current_snapshot
+  if self.drag_target == "players" and snapshot then
+    local inner_height = self.player_panel_bottom - self.player_panel_top - LIST_PANEL_PADDING * 2
+    local _, _, row_count =
+      compute_player_grid_layout(#snapshot.players, self.content_width - LIST_PANEL_PADDING * 2)
+    local visible_rows =
+      compute_visible_row_count(inner_height, PLAYER_CARD_HEIGHT, PLAYER_GRID_GAP)
+    local maximum_scroll = math.max(0, row_count - visible_rows)
+    local row_step = PLAYER_CARD_HEIGHT + PLAYER_GRID_GAP
+    self.player_scroll =
+      math.max(0, math.min(maximum_scroll, self.player_scroll - virtual_delta_y / row_step))
+  elseif self.drag_target == "words" and snapshot then
+    local inner_height = self.word_panel_bottom - self.word_panel_top - LIST_PANEL_PADDING * 2
+    local visible_rows = compute_visible_row_count(inner_height, WORD_CARD_HEIGHT, WORD_GRID_GAP)
+    local maximum_scroll = math.max(0, #snapshot.words - visible_rows)
+    local row_step = WORD_CARD_HEIGHT + WORD_GRID_GAP
+    self.word_scroll =
+      math.max(0, math.min(maximum_scroll, self.word_scroll - virtual_delta_y / row_step))
   end
 end
 
 function PlayScene:pointerreleased(virtual_x, virtual_y)
-  self.roster_drag_y = nil
+  self.drag_target = nil
   for _, button in ipairs(self.buttons) do
     button:pointerreleased(virtual_x, virtual_y)
   end
 end
 
 function PlayScene:keypressed(key)
-  local textbox = self.word_box or self.player_name_box
+  local textbox = self:get_focused_textbox()
   if textbox and textbox:is_focused() then
     return textbox:keypressed(key)
   end
@@ -533,14 +762,27 @@ function PlayScene:keypressed(key)
 end
 
 function PlayScene:textinput(incoming_text)
-  local textbox = self.word_box or self.player_name_box
+  local textbox = self:get_focused_textbox()
   if textbox then
     textbox:textinput(incoming_text)
   end
 end
 
+function PlayScene:get_focused_textbox()
+  if self.word_box and self.word_box:is_focused() then
+    return self.word_box
+  end
+  if self.theme_box and self.theme_box:is_focused() then
+    return self.theme_box
+  end
+  if self.player_name_box and self.player_name_box:is_focused() then
+    return self.player_name_box
+  end
+  return nil
+end
+
 function PlayScene:back()
-  local textbox = self.word_box or self.player_name_box
+  local textbox = self:get_focused_textbox()
   if textbox and textbox:is_focused() then
     textbox:blur()
     return true

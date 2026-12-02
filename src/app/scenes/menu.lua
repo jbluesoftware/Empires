@@ -1,4 +1,4 @@
--- Main menu scene: Play (auto-connects to the local session) and Settings.
+-- Main menu scene: host a game or open Settings.
 
 local Scene = require("core.scene")
 local Button = require("ui.widgets.button")
@@ -42,7 +42,7 @@ end
 
 function MenuScene:draw()
   love.graphics.setColor(theme.colors.text)
-  love.graphics.setFont(fonts.get("title"))
+  love.graphics.setFont(fonts.get("medieval"))
   love.graphics.printf(self.context.config.APP_NAME, 0, TITLE_VERTICAL_POSITION, self.virtual_width, "center")
 
   for _, button in ipairs(self.buttons) do

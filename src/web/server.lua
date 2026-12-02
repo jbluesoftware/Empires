@@ -40,9 +40,10 @@ local function encode_snapshot(snapshot)
   local player_json = {}
   for _, player in ipairs(snapshot.players) do
     player_json[#player_json + 1] = string.format(
-      '{"name":%s,"submitted":%s}',
+      '{"name":%s,"submitted":%s,"revealed":%s}',
       json_string(player.name),
-      tostring(player.submitted)
+      tostring(player.submitted),
+      tostring(player.revealed)
     )
   end
 
@@ -58,9 +59,10 @@ local function encode_snapshot(snapshot)
   end
 
   return string.format(
-    '{"phase":%s,"players":[%s],"own_word":%s,"own_submitted":%s,"own_revealed":%s,'
+    '{"phase":%s,"theme":%s,"players":[%s],"own_word":%s,"own_submitted":%s,"own_revealed":%s,'
       .. '"all_words_submitted":%s,"words":[%s]}',
     json_string(snapshot.phase),
+    json_string(snapshot.theme),
     table.concat(player_json, ","),
     json_string(snapshot.own_word),
     tostring(snapshot.own_submitted),
@@ -130,10 +132,13 @@ local function json_response(status, body)
   return response(status, "application/json; charset=utf-8", body)
 end
 
-local function handle_request(round, html, request)
+local function handle_request(round, html, font_data, request)
   local path, query = parse_target(request.target)
   if request.method == "GET" and path == "/" then
     return response(200, "text/html; charset=utf-8", html)
+  end
+  if request.method == "GET" and path == "/assets/MedievalSharp.ttf" then
+    return response(200, "font/ttf", font_data)
   end
   if path:sub(1, 5) ~= "/api/" then
     return response(404, "text/plain; charset=utf-8", "Not found")
@@ -162,7 +167,7 @@ local function handle_request(round, html, request)
     return json_response(200, '{"player_id":' .. json_string(player_id) .. "}")
   end
 
-  if path == "/api/submit" or path == "/api/reveal" or path == "/api/play-again" then
+  if path == "/api/submit" or path == "/api/reveal" then
     if not fields.player_id or not round:get_player(fields.player_id) then
       return json_response(
         401,
@@ -172,10 +177,8 @@ local function handle_request(round, html, request)
     local succeeded, action_error
     if path == "/api/submit" then
       succeeded, action_error = round:submit_word(fields.player_id, fields.word)
-    elseif path == "/api/reveal" then
-      succeeded, action_error = round:reveal_word(fields.player_id)
     else
-      succeeded, action_error = round:play_again()
+      succeeded, action_error = round:reveal_word(fields.player_id)
     end
     if not succeeded then
       return json_response(400, encode_error(action_error))
@@ -246,10 +249,11 @@ local function detect_local_ip()
   return local_ip
 end
 
-function Server.new(round, html)
+function Server.new(round, html, font_data)
   return setmetatable({
     round = round,
     html = html,
+    font_data = font_data,
     listener = nil,
     port = nil,
     local_ip = nil,
@@ -349,7 +353,7 @@ function Server:read_client(client)
   if parse_error then
     client.output = json_response(400, encode_error(parse_error))
   elseif request then
-    local succeeded, result = pcall(handle_request, self.round, self.html, request)
+    local succeeded, result = pcall(handle_request, self.round, self.html, self.font_data, request)
     if succeeded then
       client.output = result
     else

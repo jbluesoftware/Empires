@@ -12,6 +12,7 @@ local PHASE = {
 
 local MAXIMUM_PLAYER_COUNT = 32
 local MAXIMUM_NAME_LENGTH = 24
+local MAXIMUM_THEME_LENGTH = 40
 local MAXIMUM_WORD_LENGTH = 40
 
 Round.PHASE = PHASE
@@ -36,9 +37,33 @@ local function validate_name(name)
   return name
 end
 
-function Round.new(host_name, host_id, create_id)
+local function validate_theme(theme)
+  if theme == nil then
+    return nil
+  end
+  if type(theme) ~= "string" then
+    return nil, "The theme must be text."
+  end
+
+  theme = trim(theme)
+  if theme == "" then
+    return nil
+  end
+  local character_count = utf8.len(theme)
+  if not character_count or character_count > MAXIMUM_THEME_LENGTH then
+    return nil, string.format("Themes must be no more than %d characters.", MAXIMUM_THEME_LENGTH)
+  end
+  if string.find(theme, "%c") then
+    return nil, "Themes cannot contain control characters."
+  end
+  return theme
+end
+
+function Round.new(host_name, host_id, create_id, theme)
   local validated_host_name, validation_error = validate_name(host_name)
   assert(validated_host_name, validation_error)
+  local validated_theme, theme_error = validate_theme(theme)
+  assert(not theme_error, theme_error)
 
   local host = {
     id = host_id,
@@ -48,6 +73,7 @@ function Round.new(host_name, host_id, create_id)
   }
   return setmetatable({
     phase = PHASE.LOBBY,
+    theme = validated_theme,
     players = { host },
     player_by_id = { [host_id] = host },
     create_id = create_id,
@@ -175,22 +201,11 @@ function Round:force_end()
   return true
 end
 
-function Round:play_again()
-  if self.phase ~= PHASE.ENDED then
-    return false, "The game has not ended."
-  end
-  for _, player in ipairs(self.players) do
-    player.word = nil
-    player.revealed = false
-  end
-  self.phase = PHASE.LOBBY
-  return true
-end
-
 function Round:get_snapshot(player_id)
   local player = self:get_player(player_id)
   local snapshot = {
     phase = self.phase,
+    theme = self.theme,
     players = {},
     own_word = player and player.word or nil,
     own_submitted = player ~= nil and player.word ~= nil,
@@ -203,6 +218,7 @@ function Round:get_snapshot(player_id)
     snapshot.players[#snapshot.players + 1] = {
       name = member.name,
       submitted = member.word ~= nil,
+      revealed = member.revealed,
     }
     if self.phase == PHASE.GUESSING or self.phase == PHASE.ENDED then
       snapshot.words[#snapshot.words + 1] = {

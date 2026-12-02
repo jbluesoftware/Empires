@@ -14,9 +14,16 @@ function M.get(role_name)
     return cached_font
   end
 
-  local font_size = theme.font_sizes[role_name] or error("unknown font role: " .. tostring(role_name), 2)
+  local font_size = theme.font_sizes[role_name]
+    or error("unknown font role: " .. tostring(role_name), 2)
   local raster_density = love.graphics.getDPIScale() * screen.get_scale()
-  local new_font = love.graphics.newFont(font_size, "normal", raster_density)
+  local new_font
+  if role_name == "medieval" then
+    new_font =
+      love.graphics.newFont("assets/fonts/MedievalSharp.ttf", font_size, "normal", raster_density)
+  else
+    new_font = love.graphics.newFont(font_size, "normal", raster_density)
+  end
   cached_fonts_by_role[role_name] = new_font
   return new_font
 end
