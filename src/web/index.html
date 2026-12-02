@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#171a21">
+  <title>Empires</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 16px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #171a21;
+      color: #f5f6fa;
+      font-synthesis: none;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 28px 16px 48px; }
+    main { width: min(100%, 560px); margin: 0 auto; }
+    h1 { margin: 0 0 4px; font-size: 2rem; }
+    h2 { margin: 28px 0 8px; font-size: 1.15rem; }
+    p { margin: 6px 0 14px; color: #b2b7c5; }
+    .card { padding: 18px; border: 1px solid #343946; border-radius: 14px; background: #222630; }
+    .phase { color: #8fb8ff; font-weight: 700; text-transform: capitalize; }
+    form { display: flex; gap: 8px; margin: 14px 0; }
+    input, button { min-height: 48px; border: 1px solid #454c5a; border-radius: 9px; font: inherit; }
+    input { width: 100%; min-width: 0; padding: 0 12px; color: #fff; background: #171a21; }
+    button { padding: 0 16px; border: 0; color: #fff; background: #3475e5; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: default; }
+    .secondary { background: #343946; }
+    .danger { background: #9e3b42; }
+    .error { min-height: 24px; color: #ff9a9f; }
+    ul { margin: 0; padding: 0; list-style: none; }
+    .player { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid #343946; }
+    .player:last-child { border-bottom: 0; }
+    .muted { color: #a4a9b5; }
+    .word { padding: 12px 0; border-bottom: 1px solid #343946; font-size: 1.15rem; font-weight: 700; }
+    .word:last-child { border-bottom: 0; }
+    .word.revealed { color: #999eaa; text-decoration: line-through; }
+    .word-name { margin-left: 10px; color: #e0e3eb; font-size: .95rem; font-weight: 400; text-decoration: none; }
+    .word.highlight { outline: 2px solid #ffce56; outline-offset: 4px; border-radius: 3px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+    .actions button { flex: 1 1 150px; }
+    @media (max-width: 380px) { form { flex-direction: column; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Empires</h1>
+    <p>Join the host's game on your local Wi-Fi.</p>
+    <section class="card" aria-live="polite">
+      <div>Game phase: <span id="phase" class="phase">Connecting...</span></div>
+      <div id="message" class="error" role="status"></div>
+      <div id="content"></div>
+    </section>
+  </main>
+  <script>
+    const content = document.querySelector("#content");
+    const phaseLabel = document.querySelector("#phase");
+    const message = document.querySelector("#message");
+    const storageKey = `empires-player-${location.host}`;
+    let playerId = localStorage.getItem(storageKey);
+    let currentState;
+    let highlightedWord = false;
+    let busy = false;
+    let lastRenderKey;
+
+    async function request(path, fields) {
+      const options = fields
+        ? { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields) }
+        : {};
+      const response = await fetch(path, options);
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "The request could not be completed.");
+      return result;
+    }
+
+    function element(tag, text, className) {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      if (className) node.className = className;
+      return node;
+    }
+
+    function makeButton(label, action, className) {
+      const button = element("button", label, className);
+      button.type = "button";
+      button.addEventListener("click", action);
+      return button;
+    }
+
+    function renderPlayers(state) {
+      const heading = element("h2", `Players (${state.players.length})`);
+      const list = element("ul");
+      for (const player of state.players) {
+        const row = element("li", undefined, "player");
+        row.append(element("span", player.name));
+        if (state.phase === "collecting") {
+          row.append(element("span", player.submitted ? "Word submitted" : "Not submitted", "muted"));
+        }
+        list.append(row);
+      }
+      content.append(heading, list);
+    }
+
+    function render(state) {
+      currentState = state;
+      const renderKey = `${JSON.stringify(state)}:${highlightedWord}`;
+      if (renderKey === lastRenderKey) return;
+      lastRenderKey = renderKey;
+      const previousInput = content.querySelector("input");
+      const previousInputName = previousInput && previousInput.name;
+      const previousInputValue = previousInput && previousInput.value;
+      const shouldRestoreFocus = previousInput && document.activeElement === previousInput;
+      const selectionStart = shouldRestoreFocus ? previousInput.selectionStart : null;
+      const selectionEnd = shouldRestoreFocus ? previousInput.selectionEnd : null;
+
+      function restoreInput(name, input) {
+        if (previousInputName !== name) return;
+        input.value = previousInputValue;
+        if (shouldRestoreFocus) {
+          input.focus({ preventScroll: true });
+          input.setSelectionRange(selectionStart, selectionEnd);
+        }
+      }
+
+      phaseLabel.textContent = state.phase;
+      content.replaceChildren();
+      renderPlayers(state);
+
+      if (state.phase === "lobby") {
+        if (!playerId) {
+          const form = element("form");
+          const nameInput = element("input");
+          nameInput.name = "name";
+          nameInput.maxLength = 24;
+          nameInput.autocomplete = "name";
+          nameInput.placeholder = "Your name";
+          nameInput.required = true;
+          restoreInput("name", nameInput);
+          const joinButton = element("button", "Join game");
+          form.append(nameInput, joinButton);
+          form.addEventListener("submit", async event => {
+            event.preventDefault();
+            await runAction(async () => {
+              const result = await request("/api/join", { name: nameInput.value });
+              playerId = result.player_id;
+              localStorage.setItem(storageKey, playerId);
+              await refresh();
+            });
+          });
+          content.append(form);
+        } else {
+          content.append(element("p", "You're in. Waiting for the host to begin."));
+        }
+        return;
+      }
+
+      if (state.phase === "collecting") {
+        if (!playerId) {
+          content.append(element("p", "The host has started and the player list is now closed."));
+          return;
+        }
+        if (state.own_submitted) {
+          content.append(element("p", "Your word is locked in. Waiting for everyone else."));
+          return;
+        }
+        content.append(element("p", "Choose a secret word. Use letters, numbers, and spaces only."));
+        const form = element("form");
+        const wordInput = element("input");
+        wordInput.name = "word";
+        wordInput.maxLength = 40;
+        wordInput.pattern = "[A-Za-z0-9 ]+";
+        wordInput.autocomplete = "off";
+        wordInput.placeholder = "Your secret word";
+        wordInput.required = true;
+        restoreInput("word", wordInput);
+        wordInput.addEventListener("input", () => {
+          const previousStart = wordInput.selectionStart;
+          const filteredWord = wordInput.value.replace(/[^A-Za-z0-9 ]/g, "");
+          if (filteredWord !== wordInput.value) {
+            wordInput.value = filteredWord;
+            const caret = Math.min(previousStart, filteredWord.length);
+            wordInput.setSelectionRange(caret, caret);
+          }
+        });
+        const submitButton = element("button", "Submit word");
+        form.append(wordInput, submitButton);
+        form.addEventListener("submit", async event => {
+          event.preventDefault();
+          await runAction(async () => {
+            await request("/api/submit", { player_id: playerId, word: wordInput.value });
+            await refresh();
+          });
+        });
+        content.append(form);
+        return;
+      }
+
+      content.append(element("h2", "Words"));
+      const words = element("ul");
+      for (const item of state.words) {
+        const row = element(
+          "li",
+          undefined,
+          `word${item.revealed ? " revealed" : ""}${item.is_own && !item.revealed && highlightedWord ? " highlight" : ""}`
+        );
+        row.append(element("span", item.word));
+        if (item.revealed) row.append(element("span", item.name, "word-name"));
+        words.append(row);
+      }
+      content.append(words);
+
+      if (state.phase === "guessing" && playerId && !state.own_revealed) {
+        const actions = element("div", undefined, "actions");
+        actions.append(makeButton("Forgot word?", () => {
+          highlightedWord = true;
+          render(currentState);
+          setTimeout(() => {
+            highlightedWord = false;
+            if (currentState) render(currentState);
+          }, 3500);
+        }, "secondary"));
+        actions.append(makeButton("Reveal my word", async () => {
+          if (!window.confirm("Are you sure you want to reveal your word to everyone?")) return;
+          await runAction(async () => {
+            await request("/api/reveal", { player_id: playerId });
+            await refresh();
+          });
+        }, "danger"));
+        content.append(actions);
+      } else if (state.phase === "guessing" && state.own_revealed) {
+        content.append(element("p", "Your word has been revealed."));
+      }
+
+      if (state.phase === "ended" && playerId) {
+        content.append(element("p", "All words are revealed."));
+        content.append(makeButton("Play again?", async () => {
+          await runAction(async () => {
+            await request("/api/play-again", { player_id: playerId });
+            await refresh();
+          });
+        }));
+      }
+    }
+
+    async function runAction(action) {
+      message.textContent = "";
+      try {
+        await action();
+      } catch (error) {
+        message.textContent = error.message;
+      }
+    }
+
+    async function refresh() {
+      const query = playerId ? `?player=${encodeURIComponent(playerId)}` : "";
+      try {
+        const state = await request(`/api/state${query}`);
+        render(state);
+      } catch (error) {
+        if (error.message.includes("session has expired")) {
+          playerId = null;
+          localStorage.removeItem(storageKey);
+        }
+        message.textContent = error.message;
+      }
+    }
+
+    async function poll() {
+      if (busy) return;
+      busy = true;
+      try {
+        await refresh();
+      } finally {
+        busy = false;
+      }
+    }
+
+    poll();
+    setInterval(poll, 1200);
+  </script>
+</body>
+</html>

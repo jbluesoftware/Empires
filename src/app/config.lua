@@ -9,7 +9,7 @@ return util.freeze({
   DEV = true,
   LOG_LEVEL = "debug",
 
-  APP_NAME = "LAN App",
+  APP_NAME = "Empires",
   APP_VERSION = "0.1.0",
   IS_MOBILE = operating_system_name == "Android" or operating_system_name == "iOS",
 

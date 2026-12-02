@@ -1,5 +1,5 @@
 -- Entry point: enables strict globals in development, boots the application and installs LÖVE callbacks.
--- Launch arguments: `love src host` or `love src client` skips the menu (used by scripts/run-pair.sh).
+-- Launch arguments can name a scene directly; `love src play` opens the host setup screen.
 
 local config = require("app.config")
 

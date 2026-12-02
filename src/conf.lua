@@ -6,7 +6,7 @@ function love.conf(settings)
   settings.version = "11.5"
   settings.console = false
 
-  settings.window.title = "LAN App"
+  settings.window.title = "Empires"
   settings.window.width = 390
   settings.window.height = 844
   settings.window.resizable = true

@@ -19,7 +19,7 @@ function MenuScene:enter(context)
 
   self.buttons = {
     Button.new(
-      "Play",
+      "Host Game",
       { x = button_x, y = FIRST_BUTTON_VERTICAL_POSITION, width = button_width, height = theme.button_height },
       function()
         context.scenes.switch("play")
